@@ -136,6 +136,49 @@ def test_context_for_finds_facts_by_full_text(ws):  # noqa: F811
     assert ops.context_for(st, alice, "")["data"]["facts_matching"] == []
 
 
+def test_project_config_preserves_other_settings_across_reinit(tmp_path):
+    from nodes.__main__ import write_config
+    mcp = tmp_path / ".mcp.json"
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}
+    mcp.write_text(json.dumps({"mcpServers": {"mine": {"command": "echo"}}}))
+    settings.write_text(json.dumps({"model": "opus", "enabledMcpjsonServers": ["mine"],
+                                    "permissions": {"allow": ["Bash(npm test)"], "deny": ["Read(.env)"]},
+                                    "hooks": {"PreToolUse": [mine]}}))
+    for port, lan, mode in [(8780, False, "closed"), (8780, False, "closed"), (9000, True, "open")]:
+        write_config(tmp_path, port, lan, mode)
+        want_mcp, want_settings = config_files(port, lan, mode)
+        want_mcp["mcpServers"]["mine"] = {"command": "echo"}
+        want_settings["model"] = "opus"
+        want_settings["enabledMcpjsonServers"].insert(0, "mine")
+        want_settings["permissions"]["allow"].insert(0, "Bash(npm test)")
+        want_settings["permissions"]["deny"] = ["Read(.env)"]
+        want_settings["hooks"]["PreToolUse"].insert(0, mine)
+        assert json.loads(mcp.read_text()) == want_mcp
+        assert json.loads(settings.read_text()) == want_settings
+
+
+@pytest.mark.parametrize("servers, raw", [
+    ({}, "{"),
+    ({}, '{"permissions":{"allow":"Bash"}}'),
+    ({}, '{"hooks":{"PreToolUse":{}}}'),
+    ({"nodes": {"command": "other"}}, "{}"),
+])
+def test_project_config_validates_both_files_before_writing(tmp_path, servers, raw):
+    from nodes.__main__ import write_config
+    mcp = tmp_path / ".mcp.json"
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"mcpServers": servers})
+    mcp.write_text(original)
+    settings.write_text(raw)
+    with pytest.raises(ValueError):
+        write_config(tmp_path, 8780)
+    assert mcp.read_text() == original
+    assert settings.read_text() == raw
+
+
 def test_plugin_files_match_the_init_config():
     from nodes.__main__ import plugin_files
     root = Path(__file__).resolve().parents[1] / "plugin"
